@@ -129,6 +129,7 @@ public:
     struct Backing {
         IOMemoryDescriptor *md;
         uint64_t            live;
+        IODirection         dir;      /* what prepare() was called with: complete() must use the same */
     };
 
 private:
@@ -256,6 +257,7 @@ private:
     uint64_t                  fGuestXcr0;
     uint64_t                  fXcr0Supported;    /* CPUID.0xD.0 EDX:EAX */
     bool                      fHasTscAux;        /* the CPU has RDTSCP, so IA32_TSC_AUX */
+    uint64_t                  fTscApplied;       /* svm::tscAdjustment() already added to this vCPU's TSC offset */
     uint32_t                  fFpuSize;
     volatile uint32_t         fKick;
     volatile SInt32           fCplChangeLogs;    /* SS AR writes that changed the CPL in protected mode, logged up to 8 (vmcsWrite) */

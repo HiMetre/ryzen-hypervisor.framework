@@ -49,6 +49,18 @@ volatile SInt32           gSeen;      /* CPUs that ran probeAction */
 volatile SInt32           gMaxIndex;  /* highest cpu_number() seen */
 volatile bool             gReadMsrs = true;   /* set before the probe rendezvous */
 bool                      gSuspended;
+uint64_t                  gTscAtSleep;                /* host TSC when suspend() ran */
+uint64_t                  gTscAdjust;                 /* total the TSC was found behind after wakes, see tscAdjustment() */
+
+void setSuspended(bool on)
+{
+    __atomic_store_n(&gSuspended, on, __ATOMIC_SEQ_CST);
+}
+
+bool loadSuspended()
+{
+    return __atomic_load_n(&gSuspended, __ATOMIC_SEQ_CST);
+}
 
 bool cpuUsable(const CpuProbe &p)
 {
@@ -420,13 +432,23 @@ void disableAll()
     }
     bzero(gOn, sizeof(gOn));
     gWantEnabled = false;
-    gSuspended   = false;
+    setSuspended(false);
     freeHostSave();
     if (gTscCall) {
         thread_call_cancel_wait(gTscCall);
         thread_call_free(gTscCall);
         gTscCall = nullptr;
     }
+}
+
+/* The clocks a guest's time depends on, to see what sleep did to them (a TSC that restarts on wake would put the guest's clock back). */
+static uint64_t logClocks(const char *what)
+{
+    const uint64_t tsc = rdtscOrdered();
+    RHV_INFO("%s: tsc 0x%llx, mach_absolute_time %llu, mach_continuous_time %llu", what,
+             (unsigned long long)tsc, (unsigned long long)mach_absolute_time(),
+             (unsigned long long)mach_continuous_time());
+    return tsc;
 }
 
 void suspend()
@@ -436,23 +458,37 @@ void suspend()
         return;
 
     RHV_SYNC("sleep: turning SVM off, host save areas are kept");
+    gTscAtSleep = logClocks("sleep");
+    /* Before the rendezvous, so a VmRun that finds SVM off can tell sleep from a failure. Cleared only after resume() has SVM back on. */
+    setSuspended(true);
     mp_rendezvous_no_intrs(disableAction, nullptr);
     gActive    = 0;
     bzero(gOn, sizeof(gOn));
-    gSuspended = true;
 }
 
 uint32_t resume()
 {
     OSIncrementAtomic(&gEpoch);
-    if (!gSuspended)
+    if (!loadSuspended())
         return 0;
 
     RHV_SYNC("wake: turning SVM back on");
-    gSuspended = false;
+    const uint64_t tscNow = logClocks("wake");
     gActive    = 0;
     bzero(gOn, sizeof(gOn));
     mp_rendezvous_no_intrs(enableAction, nullptr);
+    /*
+     * On some boards the TSC restarts from zero across sleep. A guest's TSC is host TSC + offset, so it would then stand still until the
+     * host TSC has caught up, and a Linux guest's clock freezes for as long as the machine ran before it slept. Count how far behind the
+     * TSC is; each vCPU adds that to its offset before its next VMRUN (tscAdjustment()). A TSC that did not go back is left alone.
+     * Published before gSuspended is cleared, so a vCPU cannot enter before the adjustment is visible.
+     */
+    if (tscNow < gTscAtSleep) {
+        const uint64_t back = gTscAtSleep - tscNow;
+        __atomic_fetch_add(&gTscAdjust, back, __ATOMIC_SEQ_CST);
+        RHV_INFO("wake: the TSC went back by 0x%llx, guests get it added to their TSC offset", (unsigned long long)back);
+    }
+    setSuspended(false);
 
     uint32_t active = (uint32_t)gActive;
     if (active != usableCount())
@@ -598,12 +634,17 @@ uint32_t activeCpuCount()
 
 bool activeOnAllUsable()
 {
-    return !gSuspended && gActive > 0 && (uint32_t)gActive == usableCount();
+    return !loadSuspended() && gActive > 0 && (uint32_t)gActive == usableCount();
 }
 
 bool suspended()
 {
-    return gSuspended;
+    return loadSuspended();
+}
+
+uint64_t tscAdjustment()
+{
+    return __atomic_load_n(&gTscAdjust, __ATOMIC_SEQ_CST);
 }
 
 int ensureThisCpu()
@@ -688,7 +729,7 @@ uint32_t rescan()
                  (int)gNewCpus, gNCpus, usableCount());
     }
 
-    if (gWantEnabled && !gSuspended) {
+    if (gWantEnabled && !loadSuspended()) {
         bool need = false;
         for (uint32_t i = 0; i < gNCpus; i++) {
             if (!cpuUsable(gProbe[i]) || gOn[i])

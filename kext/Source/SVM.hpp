@@ -68,6 +68,12 @@ bool activeOnAllUsable();
 bool suspended();
 
 /*
+ * Total ticks the host TSC was behind after the wakes so far (0 if it never went back). A vCPU adds the difference between this and what it
+ * has added already to its TSC offset, so the guest's TSC keeps going across sleep. Wraps like the offset does.
+ */
+uint64_t tscAdjustment();
+
+/*
  * For VmRun, on the CPU it is about to VMRUN on, with interrupts off. VMRUN's first instruction here is CLGI, which is #UD (a
  * kernel panic) when EFER.SVME is clear on this CPU; activeOnAllUsable() only counts what enableAll() did and cannot see a
  * CPU whose EFER changed afterwards. This reads EFER and VM_HSAVE_PA on this CPU and, if either is not what enableAll() set,
