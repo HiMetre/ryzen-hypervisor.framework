@@ -36,7 +36,6 @@ enum : uint32_t {
     F_CPU_BASED2         = 0x401e,
     F_CR0_MASK           = 0x6000,
     F_CR4_MASK           = 0x6002,
-    F_GUEST_SS_AR        = 0x4818,
     F_GUEST_CR0          = 0x6800,
     F_GUEST_CR4          = 0x6804,
     F_RO_INSTR_ERROR     = 0x4400,
@@ -48,6 +47,7 @@ enum : uint32_t {
     F_RO_INSTR_LEN       = 0x440c,
     F_RO_QUALIFICATION   = 0x6400,
     F_RO_GUEST_PHYS      = 0x2400,
+    F_GUEST_SS_AR        = 0x4818,
     F_GUEST_INTERRUPTIBILITY = 0x4824,
     F_GUEST_ACTIVITY     = 0x4826,
     F_GUEST_EFER         = 0x2806,
@@ -445,6 +445,9 @@ public:
      * without it the interrupt is lost (QEMU's APIC then keeps it "in service" and blocks every lower vector). 0 when
      * there is none: the field must not keep the previous exit's value either.
      */
+    /* After recordExit: the qualification of a CR0 write that was CLTS or LMSW (decoded by Vm::decodeCr0Op; SVM's EXITINFO1 has no operand). */
+    void setQualification(uint64_t q) { set(F_RO_QUALIFICATION, q); }
+
     void recordSynthetic(uint32_t reason, uint32_t idtInfo = 0, uint32_t idtError = 0)
     {
         set(F_RO_EXIT_REASON, reason);
