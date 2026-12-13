@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing v* tag to build and publish'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.tag }}
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Run unit tests
+        run: make test
+
+      - name: Build kext, tools, and shim (x86_64)
+        run: make kext-release tools shim
+
+      - name: Package release archive
+        run: |
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' kext/Info.plist)
+          if [ "$RELEASE_TAG" != "v$VERSION" ]; then
+            echo "Tag $RELEASE_TAG does not match kext/Info.plist version $VERSION" >&2
+            exit 1
+          fi
+          STAGE="dist/RyzenHV-$VERSION"
+          mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/scripts"
+          cp -R build/RyzenHV.kext "$STAGE/"
+          cp build/rhv-info build/rhv-patchcheck build/hvf-smoke build/hvf-ro-map-test build/rhv-tsc-check "$STAGE/bin/"
+          cp build/libryzenhv.dylib "$STAGE/lib/"
+          cp scripts/hv-sysctl-daemon.sh scripts/docker-desktop-shim.sh scripts/install-to-efi.sh "$STAGE/scripts/"
+          cp LICENSE README.md "$STAGE/"
+          find "$STAGE" -name '.DS_Store' -delete
+          find "$STAGE" -name '*.dSYM' -prune -exec rm -rf {} \;
+          (
+            cd dist
+            ditto -c -k --keepParent "RyzenHV-$VERSION" "RyzenHV-$VERSION-macos-x86_64.zip"
+            shasum -a 256 "RyzenHV-$VERSION-macos-x86_64.zip" > "RyzenHV-$VERSION-macos-x86_64.zip.sha256"
+          )
+          rm -rf "$STAGE"
+          ls -la dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          SHA=$(git rev-parse HEAD)
+          cat > release-notes.md <<EOF
+          > [!WARNING]
+          > 本修改是由 Vibe Coding 完成，请自行甄别风险。内核扩展（kext）存在导致内核恐慌（Kernel Panic）的可能，部署前请务必保留一份不含 RyzenHV.kext 的可启动 OpenCore EFI 备份。
+
+          ## 变更说明（$TAG）
+
+          基于 [OverlordDev/ryzen-hypervisor.framework](https://github.com/OverlordDev/ryzen-hypervisor.framework)（已合入上游 \`v0.7.9-beta\`）并整合 [thanhnndev/ryzen-hypervisor.framework](https://github.com/thanhnndev/ryzen-hypervisor.framework) 的 \`main\`（\`v0.7.25-ga403wm\`）与 \`queue/after-0.7.25\`（\`0.7.26\`）改动，在此基础上新增：
+
+          - **睡眠唤醒后保持 Guest TSC 连续**：记录休眠前后的宿主机 TSC；若唤醒后宿主机 TSC 归零或倒退，自动累计差值并在下次 \`VMRUN\` 前补偿到各 vCPU 的 VMCB \`tscOffset\`，同时改为原子读写 \`gSuspended\` 状态。
+          - **合入上游 \`v0.7.9\` 修复**：支持只读客户机内存映射（\`kIODirectionOut\` 回退并移除客户机写权限，附带 \`hvf-ro-map-test\`）；修复缺失或空 \`{}\` 的 Docker \`settings-store.json\` 写入失败问题。
+          - **精简启动脚本**：\`scripts/hv-sysctl-daemon.sh\` 移除清理 \`hyperkit.pid\` 的循环（自 \`0.7.12\` 起 kext 已修补 HyperKit 直接覆盖旧 pid 文件）。
+
+          ## 构建信息
+          - Commit: \`$SHA\`
+          - 包含未签名 \`RyzenHV.kext\`（供 OpenCore \`Kernel -> Add\` 注入）、\`rhv-info\` / \`rhv-patchcheck\` / \`hvf-smoke\` / \`hvf-ro-map-test\` / \`rhv-tsc-check\` 工具、\`libryzenhv.dylib\` 及辅助脚本。
+          - 下载后请使用同目录的 \`.sha256\` 文件核对校验和。
+          EOF
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "RyzenHV $TAG" \
+            --verify-tag \
+            --notes-file release-notes.md
