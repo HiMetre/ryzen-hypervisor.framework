@@ -1,5 +1,23 @@
 # RyzenHV
 
+> **Fork 说明（`HiMetre/ryzen-hypervisor.framework`，当前版本 `0.7.27`）**
+>
+> 本仓库 Fork 自 [OverlordDev/ryzen-hypervisor.framework](https://github.com/OverlordDev/ryzen-hypervisor.framework)（已合并上游 `v0.7.9-beta`），在此基础上合入了 [thanhnndev/ryzen-hypervisor.framework](https://github.com/thanhnndev/ryzen-hypervisor.framework) 的 `main`（`v0.7.25-ga403wm`）与 `queue/after-0.7.25`（`0.7.26`）分支改动，并加入了以下本地修复与调整：
+>
+> ### 本仓库新增改动（`0.7.27` 及本地调整）
+> - **睡眠唤醒后保持 Guest TSC 连续**（`SVM.cpp` / `SVM.hpp` / `Vm.cpp` / `Vm.hpp`）：记录休眠前后的宿主机 TSC 与系统时钟；若唤醒后宿主机 TSC 归零或倒退，则累计差值并在下次 `VMRUN` 前自动补偿到各 vCPU 的 VMCB `tscOffset`，避免 Linux 客户机时钟在唤醒后停滞。同时改为原子读写 `gSuspended`，确保休眠状态在关闭 SVM 前可见，且仅在唤醒恢复 SVM 并发布 TSC 补偿值后才清除。
+> - **合入上游 `v0.7.9` 修复**：
+>   - 支持只读客户机内存映射（`Vm.cpp` / `Vm.hpp`）：`mapDescriptorLocked()` 在 `kIODirectionInOut` 锁页失败时回退为 `kIODirectionOut` 只读锁页并移除客户机写权限，`dropPage()` 按对应方向执行 `complete()`，并附带 `tools/hvf-ro-map-test` 测试程序。
+>   - 修复 `settings-store.json` 写入问题（`release/rhv`、`scripts/docker-desktop-shim.sh`）：当文件不存在或仅含 `{}` 时直接写入完整 JSON，避开 `plutil` 拒写 `{}` 的问题。
+> - **精简启动脚本**（`scripts/hv-sysctl-daemon.sh`）：移除清理残留 `hyperkit.pid` 的循环（自 `0.7.12` 起 kext 已修补 HyperKit 直接覆盖旧 pid 文件）。
+>
+> ### 合入自 `thanhnndev/ryzen-hypervisor.framework`（`0.7.11`–`0.7.26`）的主要改动
+> - **Docker Desktop / HyperKit 稳定性**：原生模式全核运行、自动覆盖残留 `hyperkit.pid`、修复 HyperKit virtio-sock 错误路径死锁、屏蔽 Zen 5 `CPUID 0x80000021` 工作负载分类位、禁止客户机改写宿主机 TSC。
+> - **性能与内存管理**：VM exit 不再刷新宿主机 TLB、按 CPU 分配并保留 vCPU ASID 与 VMCB clean bits、支持 2 MiB 懒分配客户机内存（`rhv_lazymap`）与冷页回收（`reclaim`）。
+> - **虚拟化兼容性修复**：对所有客户机隐藏 CPUID PKU/OSPKE（修复 Android Emulator 卡死）、同步 VMX `GUEST_SS_AR` 与 SVM VMCB CPL（修复用户态快照恢复崩溃）、按 VMX 规则处理 `CLTS`/`LMSW`、修正 XCR0 检查与 TLB/ASID 刷新顺序。
+>
+> ---
+
 Virtual machines and Docker on a **Hackintosh with an AMD Ryzen**.
 
 On an Intel Mac, Docker Desktop, Parallels, VirtualBox and QEMU use Apple's `Hypervisor.framework`, which is built on Intel's VT-x. On a Ryzen it
